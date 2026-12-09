@@ -165,8 +165,8 @@ function daySnow(doc,offset){
   else periods.push([end-1,end]);
  }
  const hour=x=>String(x).padStart(2,'0')+' h';
- const window=periods.length?periods.map(([a,b])=>hour(a)+'–'+hour(b)).join(' · '):total===null?'Horaires indisponibles':total>0?'Flocons possibles':'Pas de neige prévue';
- return {total:total===null||total<0?null:total,code,window};
+ const window=periods.length>2?hour(periods[0][0])+'–'+hour(periods.at(-1)[1])+' · intermittent':periods.length?periods.map(([a,b])=>hour(a)+'–'+hour(b)).join(' · '):total===null?'Horaires indisponibles':total>0?'Flocons possibles':'Pas de neige prévue';
+ return {total:total===null||total<0?null:total,code,window,rain:n(doc.daily?.rain_sum?.[di])};
 }
 // Dernier bulletin tiers vérifié, daté et limité dans le temps. Ne jamais le présenter comme mesure temps réel.
 const recentBulletin={altitude:1400,depth:25,updated_at:'2026-12-07T00:00:00+01:00',source:'Météo des Neiges · 07/12'};
@@ -242,7 +242,7 @@ function render(s,r){
  $('vdNowIcon-'+k).innerHTML=weatherSvg(yes?r.weather:null);
  ['Today','Tomorrow'].forEach((day,i)=>{
   const d=r?.days?.[i];const snowy=d?.total>0;
-  put('vd'+day+'-'+k,d?weatherLabel(snowy?73:d.code):'—');
+  put('vd'+day+'-'+k,d?(snowy&&d.rain>=0.2?'PLUIE / NEIGE':weatherLabel(snowy?73:d.code)):'—');
   $('vd'+day+'Icon-'+k).innerHTML=weatherSvg(d?(snowy?73:d.code):null);
   put('vd'+day+'Snow-'+k,d?.total!=null?unit(d.total,'cm',d.total>0&&d.total<1?1:0):'—');
   put('vd'+day+'Window-'+k,d?.window||'—');
@@ -371,7 +371,7 @@ async function loadPisteConditions(){
   for(const entry of body.conditions){
    const sector=SECTORS.find(s=>s.id===entry?.sector);
    const key=normalize(entry?.quality);
-   if(sector&&Object.hasOwn(PISTE_QUALITIES,key))put('vdPiste-'+sector.id,'État : '+PISTE_QUALITIES[key]);
+   if(sector&&Object.hasOwn(PISTE_QUALITIES,key))put('vdPiste-'+sector.id,'État pistes : '+PISTE_QUALITIES[key]);
   }
  }catch(err){
   if(active)resetPisteConditions();
