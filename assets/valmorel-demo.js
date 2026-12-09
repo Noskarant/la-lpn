@@ -72,7 +72,7 @@ function weatherLabel(code){
  if(c<=48)return 'BROUILLARD';
  if([71,73,75,77,85,86].includes(c))return 'NEIGE';
  if(c>=95)return 'ORAGE';
- if(c>=51&&c<=67||c>=80&&c<=82)return 'PLUIE / AVERSES';
+ if(c>=51&&c<=67||c>=80&&c<=82)return 'PLUIE';
  return 'VARIABLE';
 }
 const switcher=document.createElement('button');
@@ -248,7 +248,7 @@ function render(s,r){
  $('vdNowIcon-'+k).innerHTML=weatherSvg(yes?r.weather:null);
  ['Today','Tomorrow'].forEach((day,i)=>{
   const d=r?.days?.[i];const snowy=d?.total>0;
-  put('vd'+day+'-'+k,d?(snowy&&d.rain>=0.2?'PLUIE / NEIGE':weatherLabel(snowy?73:d.code)):'—');
+  put('vd'+day+'-'+k,d?(snowy?'NEIGE':d.rain>=0.2?'PLUIE':weatherLabel(d.code)):'—');
   $('vd'+day+'Icon-'+k).innerHTML=weatherSvg(d?(snowy?73:d.code):null);
   put('vd'+day+'Snow-'+k,d?.total!=null?unit(d.total,'cm',d.total>0&&d.total<1?1:0):'—');
   put('vd'+day+'Window-'+k,d?.window||'—');
