@@ -90,7 +90,7 @@ function sectorHTML(s){
   '<div><span class="vd-key">RAFALES</span><strong id="vdGust-'+k+'">—</strong></div></div>',
   '<div class="vd-bottom"><div class="vd-direction"><div class="vd-compass" aria-hidden="true"><div class="vd-needle" id="vdCompass-'+k+'"></div></div>',
   '<div><span class="vd-key">DIRECTION</span><strong class="vd-direction-value" id="vdDir-'+k+'">—</strong></div></div>',
-  '<div class="vd-precip"><span class="vd-key">PRÉCIPITATIONS 6 H</span><strong id="vdPrecip-'+k+'">—</strong></div></div>',
+  '<div class="vd-precip"><span class="vd-key">PRÉCIP. 6 H</span><strong id="vdPrecip-'+k+'">—</strong></div></div>',
   '<div class="vd-status" aria-live="polite"><span class="vd-status-dot" id="vdDot-'+k+'"></span><span id="vdState-'+k+'">Actualisation…</span></div>',
   '</article>'
  ].join('');
@@ -127,9 +127,9 @@ function put(id,value){$(id).textContent=value}
 function tick(){
  put('vdClock',clock());put('vdDate',date());
  const lpn=String($('lpn-val')?.textContent||'').replace(/^≈\s*/,'').trim();
- put('vdLpn',lpn&&lpn!=='--'?lpn:'—');
+ put('vdLpn',lpn&&lpn!=='--'?'≈ '+lpn:'—');
  const iso=String($('m-method')?.textContent||'').match(/Iso 0 °C\s*:\s*(\d+)\s*m/);
- put('vdZero',iso?fmt(Number(iso[1]))+' m':'—');
+ put('vdZero',iso?'≈ '+fmt(Number(iso[1]))+' m':'—');
 }
 function switchMode(isOn){
  active=Boolean(isOn);root.hidden=!active;
@@ -144,12 +144,13 @@ switcher.onclick=()=>switchMode(!active);
 function hourIndex(doc){
  const iso=String(doc.current?.time||'').slice(0,13);
  const pos=doc.hourly.time.findIndex(t=>t.slice(0,13)===iso);
- return pos>=0?pos:0;
+ return pos;
 }
 // Les cumuls journaliers Open-Meteo sont en cm, indépendants du manteau au sol.
 function daySnow(doc,offset){
- const day=doc.daily?.time?.[offset],h=doc.hourly;
- const total=n(doc.daily?.snowfall_sum?.[offset]),code=n(doc.daily?.weather_code?.[offset]);
+ const dates=doc.daily?.time||[],today=String(doc.current?.time||'').slice(0,10),index=dates.indexOf(today);
+ const di=index<0?-1:index+offset,day=dates[di],h=doc.hourly;
+ const total=n(doc.daily?.snowfall_sum?.[di]),code=n(doc.daily?.weather_code?.[di]);
  if(!day)return {total:null,code:null,window:'Prévision indisponible'};
  // Les valeurs horaires de précipitations concernent l’heure précédente.
  // Inclure 00 h du lendemain, exclure 00 h du jour.
@@ -170,16 +171,49 @@ function daySnow(doc,offset){
 // Dernier bulletin tiers vérifié, daté et limité dans le temps. Ne jamais le présenter comme mesure temps réel.
 const recentBulletin={altitude:1400,depth:25,updated_at:'2026-12-07T00:00:00+01:00',source:'Météo des Neiges · 07/12'};
 const recentObservation={altitude:1333,depth:5,updated_at:'2026-12-08T08:10:00+01:00',source:'Météo-France · 08/12 à 1 333 m'};
+let liveObservation=null,lastObservationFetch=0;
+function parseNivoTime(raw){
+ const value=String(raw??'').trim();
+ if(/^\d{14}$/.test(value))return value.slice(0,4)+'-'+value.slice(4,6)+'-'+value.slice(6,8)+'T'+value.slice(8,10)+':'+value.slice(10,12)+':'+value.slice(12,14)+'Z';
+ if(/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value))return value;
+ return null;
+}
+async function loadNivoObservation(){
+ if(Date.now()-lastObservationFetch<60*60000)return liveObservation;
+ lastObservationFetch=Date.now();
+ const year=new Date().getFullYear();
+ const response=await fetch('https://www.data.gouv.fr/api/1/datasets/archive-reseau-nivo-meteorologique/',{signal:AbortSignal.timeout(8000)});
+ if(!response.ok)throw Error('Archive nivo HTTP '+response.status);
+ const dataset=await response.json();
+ const resource=dataset.resources?.find(r=>r.title==='nivo_'+year);
+ if(!resource?.id)throw Error('Archive nivo de l’année indisponible');
+ const q=new URLSearchParams({numer_sta__exact:'07894',date__sort:'desc',page_size:'20'});
+ const data=await fetch('https://tabular-api.data.gouv.fr/api/resources/'+resource.id+'/data/?'+q,{signal:AbortSignal.timeout(8000)});
+ if(!data.ok)throw Error('API tabulaire nivo HTTP '+data.status);
+ const body=await data.json();
+ // Le code OMM 07894 désigne Valmorel (1 333 m), ht_neige est en mètres.
+ const observations=(body.data||[]).filter(row=>String(row.numer_sta).padStart(5,'0')==='07894'&&Math.abs(Number(row.haut_sta)-1333)<=10&&n(row.ht_neige)!==null&&n(row.ht_neige)>=0).map(row=>({altitude:1333,depth:Math.round(n(row.ht_neige)*100),updated_at:parseNivoTime(row.date)})).filter(row=>freshReading(row,72)).sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
+ if(observations.length)liveObservation=observations[0];
+ return liveObservation;
+}
+async function enrichObservation(rev){
+ try{await loadNivoObservation();}catch(e){console.warn('Relevé Météo-France indisponible',e);}
+ if(!active||rev!==revision)return;
+ const r=records.get('station');if(r){applyReading(SECTORS[0],r);render(SECTORS[0],r);}
+}
 function freshReading(entry,maxHours=72){
  const when=Date.parse(entry?.updated_at),depth=n(entry?.depth);
  return Number.isFinite(when)&&when<=Date.now()&&Date.now()-when<=maxHours*3600000&&depth!==null&&depth>=0&&depth<=1000;
 }
 function applyReading(s,r){
  if(!r)return;
- if(s.id==='station'&&freshReading(recentBulletin)){
+ if(s.id!=='station')return;
+ const obs=freshReading(liveObservation)?liveObservation:freshReading(recentObservation)?recentObservation:null;
+ if(obs){
+  const day=new Date(obs.updated_at).toLocaleDateString('fr-FR',{day:'2-digit',month:'2-digit',timeZone:'Europe/Paris'});
+  r.snow=obs.depth;r.snowSource='Mesure MF · 1 333 m · '+day;r.reported=true;
+ }else if(freshReading(recentBulletin)){
   r.snow=recentBulletin.depth;r.snowSource='Bulletin MDN · 07/12';r.reported=true;
- }else if(s.id==='station'&&freshReading(recentObservation)){
-  r.snow=recentObservation.depth;r.snowSource='Relevé MF · 1 333 m · 08/12';r.reported=true;
  }
 }
 function extract(doc){
@@ -226,7 +260,7 @@ async function fetchForecast(s,signal){
   current:'temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code',
   hourly:'temperature_2m,apparent_temperature,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code,precipitation,snowfall,snow_depth,rain,shortwave_radiation',
   daily:'sunrise,sunset,temperature_2m_max,temperature_2m_min,precipitation_sum,rain_sum,snowfall_sum,weather_code',
-  past_hours:'48',forecast_days:'2'
+  past_days:'2',forecast_days:'3'
  });
  const res=await fetch('https://api.open-meteo.com/v1/forecast?'+q.toString(),{signal});
  if(!res.ok)throw new Error('Prévision météo '+s.id+' : HTTP '+res.status);
@@ -252,6 +286,7 @@ async function loadWeather(){
  const count=settled.filter(item=>item.status==='fulfilled').length;
  put('vdSource','Neige : bulletin daté ou modèle · Cumuls prévus Open-Meteo · Vent à 10 m · '+count+'/3 secteurs');
  void enrichSnow(settled,rev);
+ void enrichObservation(rev);
 }
 async function enrichSnow(settled,rev){
  const pairs=settled.map((result,i)=>({result,i})).filter(item=>item.result.status==='fulfilled');
