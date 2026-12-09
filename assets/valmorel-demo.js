@@ -15,6 +15,11 @@ const $=id=>document.getElementById(id);
 const n=x=>x===undefined||x===null||x===''||!Number.isFinite(Number(x))?null:Number(x);
 const fmt=(v,d=0)=>v===null||!Number.isFinite(v)?'—':v.toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:d});
 const unit=(v,u,d=0)=>v===null||!Number.isFinite(v)?'—':fmt(v,d)+' '+u;
+const tempUnit=v=>{
+ if(v===null||!Number.isFinite(v))return '—';
+ const rounded=Math.round(v);
+ return (rounded<0?'−\u202f'+Math.abs(rounded):String(rounded))+' °C';
+};
 const clock=()=>new Date().toLocaleTimeString('fr-FR',{timeZone:'Europe/Paris',hour:'2-digit',minute:'2-digit'});
 const date=()=>new Date().toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',weekday:'long',day:'numeric',month:'long'});
 const DIRECTIONS=['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSO','SO','OSO','O','ONO','NO','NNO'];
@@ -83,7 +88,7 @@ function sectorHTML(s){
   '<header class="vd-sector-head"><h2>'+s.name+'</h2><span class="vd-alt">'+fmt(s.altitude)+' m</span></header>',
   '<div class="vd-conditions"><div class="vd-temperature"><span class="vd-key">TEMPÉRATURE</span><strong class="vd-big" id="vdTemp-'+k+'">—</strong></div>',
   '<div class="vd-feels"><span class="vd-key">RESSENTI</span><strong id="vdFeels-'+k+'">—</strong></div></div>',
-  '<div class="vd-snow-row"><div><span class="vd-key">❄ NEIGE AU SOL</span><small class="vd-snow-source" id="vdSnowSource-'+k+'">Estimation</small><span class="vd-snow-quality" id="vdPiste-'+k+'">État non renseigné</span></div><strong id="vdSnow-'+k+'">—</strong></div>',
+  '<div class="vd-snow-row"><div><span class="vd-key">❄ NEIGE AU SOL</span><small class="vd-snow-source" id="vdSnowSource-'+k+'"></small><span class="vd-snow-quality" id="vdPiste-'+k+'"></span></div><strong id="vdSnow-'+k+'">—</strong></div>',
   '<div class="vd-now"><span class="vd-key">MAINTENANT</span><span class="vd-weather-icon" id="vdNowIcon-'+k+'"></span><strong id="vdWeather-'+k+'">—</strong></div>',
   '<div class="vd-weather">'+['Today','Tomorrow'].map((day,i)=>'<div class="vd-forecast"><span class="vd-key">'+(i?'DEMAIN':'AUJOURD’HUI')+'</span><div class="vd-forecast-line"><span class="vd-weather-icon" id="vd'+day+'Icon-'+k+'"></span><strong id="vd'+day+'-'+k+'">—</strong></div><strong class="vd-fresh" id="vd'+day+'Snow-'+k+'">—</strong><small class="vd-snow-window" id="vd'+day+'Window-'+k+'">—</small></div>').join('')+'</div>',
   '<div class="vd-wind"><div><span class="vd-key">VENT</span><strong id="vdWind-'+k+'">—</strong></div>',
@@ -114,7 +119,7 @@ root.innerHTML=[
  '<div class="vd-lifts-grid">',
  LIFTS.map((lift,i)=>'<div class="vd-lift" id="vdLift-'+i+'"><span class="vd-lift-name">'+lift.name+'</span><strong id="vdLiftValue-'+i+'">—</strong></div>').join(''),
  '</div></section>',
- '<footer class="vd-footer"><span id="vdSource">* Neige estimée · Prévisions Open-Meteo · Vent à 10 m</span>',
+ '<footer class="vd-footer"><span id="vdSource">≈ estimation · Prévisions Open-Meteo</span>',
  '<span>Démo non officielle</span></footer>'
 ].join('');
 document.body.append(root);
@@ -230,10 +235,11 @@ function extract(doc){
 }
 function render(s,r){
  const k=s.id,yes=Boolean(r);
- put('vdTemp-'+k,yes?unit(r.temperature,'°C'):'—');
- put('vdFeels-'+k,yes?unit(r.feels,'°C'):'—');
- put('vdSnow-'+k,yes?unit(r.snow,'cm'):'—');
- put('vdSnowSource-'+k,yes?r.snowSource:'Donnée indisponible');
+ put('vdTemp-'+k,yes?tempUnit(r.temperature):'—');
+ put('vdFeels-'+k,yes?tempUnit(r.feels):'—');
+ put('vdSnow-'+k,yes&&r.snow!==null?(!r.reported?'≈ ':'')+unit(r.snow,'cm'):'—');
+ put('vdSnowSource-'+k,yes&&r.reported?r.snowSource.replace('Mesure MF','Relevé MF'):'');
+ $('vdSnow-'+k).title=yes?r.snowSource:'Donnée indisponible';
  put('vdWind-'+k,yes?unit(r.wind,'km/h'):'—');
  put('vdGust-'+k,yes?unit(r.gust,'km/h'):'—');
  put('vdDir-'+k,yes?windName(r.direction):'—');
@@ -284,7 +290,7 @@ async function loadWeather(){
   }
  });
  const count=settled.filter(item=>item.status==='fulfilled').length;
- put('vdSource','Neige : bulletin daté ou modèle · Cumuls prévus Open-Meteo · Vent à 10 m · '+count+'/3 secteurs');
+ put('vdSource','≈ estimation · Prévisions Open-Meteo');
  void enrichSnow(settled,rev);
  void enrichObservation(rev);
 }
@@ -308,7 +314,7 @@ async function enrichSnow(settled,rev){
     r.snow=Math.round(depth*10)/10;r.snowSource='Estimation SnowFusion';r.fusion=true;render(s,r);
    }
   });
-  put('vdSource','Neige au sol : source par secteur · Cumuls prévus Open-Meteo · Vent à 10 m');
+  put('vdSource','≈ estimation · Prévisions Open-Meteo');
  }catch(err){console.warn('Neige SnowFusion indisponible',err);}
 }
 function normalize(s){
@@ -316,7 +322,7 @@ function normalize(s){
 }
 function clearLifts(message){
  LIFTS.forEach((lift,i)=>{put('vdLiftValue-'+i,'—');$('vdLift-'+i).classList.remove('available');});
- put('vdLiftsStatus',message);
+ put('vdLiftsStatus',message==='Flux officiel non connecté'?'':message);
 }
 function setLifts(data){
  const updated=Date.parse(data?.updated_at||'');
@@ -351,7 +357,7 @@ async function loadLifts(){
 // Format : {updated_at, conditions:[{sector:'station'|'planchamp'|'mottet', quality:'damee'|'poudreuse'|...}]}
 // Les valeurs absentes, expirées ou non reconnues restent « À confirmer ».
 function resetPisteConditions(){
- for(const sector of SECTORS)put('vdPiste-'+sector.id,'État non renseigné');
+ for(const sector of SECTORS)put('vdPiste-'+sector.id,'');
 }
 async function loadPisteConditions(){
  const endpoint=window.VALMOREL_PISTE_CONDITIONS_ENDPOINT;
