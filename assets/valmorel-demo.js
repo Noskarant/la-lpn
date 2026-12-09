@@ -83,15 +83,14 @@ function sectorHTML(s){
   '<header class="vd-sector-head"><h2>'+s.name+'</h2><span class="vd-alt">'+fmt(s.altitude)+' m</span></header>',
   '<div class="vd-conditions"><div class="vd-temperature"><span class="vd-key">TEMPÉRATURE</span><strong class="vd-big" id="vdTemp-'+k+'">—</strong></div>',
   '<div class="vd-feels"><span class="vd-key">RESSENTI</span><strong id="vdFeels-'+k+'">—</strong></div></div>',
-  '<div class="vd-snow-row"><span class="vd-key">❄ NEIGE AU SOL*</span><strong id="vdSnow-'+k+'">—</strong></div>',
-  '<div class="vd-weather"><div class="vd-forecast"><span class="vd-key">MAINTENANT</span><div class="vd-forecast-line"><span class="vd-weather-icon" id="vdNowIcon-'+k+'"></span><strong id="vdWeather-'+k+'">—</strong></div></div>',
-  '<div class="vd-forecast"><span class="vd-key">DEMAIN</span><div class="vd-forecast-line"><span class="vd-weather-icon" id="vdTomorrowIcon-'+k+'"></span><strong id="vdTomorrow-'+k+'">—</strong></div></div></div>',
+  '<div class="vd-snow-row"><div><span class="vd-key">❄ NEIGE AU SOL</span><small class="vd-snow-source" id="vdSnowSource-'+k+'">Estimation</small><span class="vd-snow-quality" id="vdPiste-'+k+'">État non renseigné</span></div><strong id="vdSnow-'+k+'">—</strong></div>',
+  '<div class="vd-now"><span class="vd-key">MAINTENANT</span><span class="vd-weather-icon" id="vdNowIcon-'+k+'"></span><strong id="vdWeather-'+k+'">—</strong></div>',
+  '<div class="vd-weather">'+['Today','Tomorrow'].map((day,i)=>'<div class="vd-forecast"><span class="vd-key">'+(i?'DEMAIN':'AUJOURD’HUI')+'</span><div class="vd-forecast-line"><span class="vd-weather-icon" id="vd'+day+'Icon-'+k+'"></span><strong id="vd'+day+'-'+k+'">—</strong></div><strong class="vd-fresh" id="vd'+day+'Snow-'+k+'">—</strong><small class="vd-snow-window" id="vd'+day+'Window-'+k+'">—</small></div>').join('')+'</div>',
   '<div class="vd-wind"><div><span class="vd-key">VENT</span><strong id="vdWind-'+k+'">—</strong></div>',
   '<div><span class="vd-key">RAFALES</span><strong id="vdGust-'+k+'">—</strong></div></div>',
   '<div class="vd-bottom"><div class="vd-direction"><div class="vd-compass" aria-hidden="true"><div class="vd-needle" id="vdCompass-'+k+'"></div></div>',
   '<div><span class="vd-key">DIRECTION</span><strong class="vd-direction-value" id="vdDir-'+k+'">—</strong></div></div>',
-  '<div class="vd-precip"><span class="vd-key">PLUIE / NEIGE 6 H</span><strong id="vdPrecip-'+k+'">—</strong></div></div>',
-  '<div class="vd-piste"><span class="vd-key">NEIGE SUR PISTES</span><strong id="vdPiste-'+k+'">À confirmer</strong></div>',
+  '<div class="vd-precip"><span class="vd-key">PRÉCIPITATIONS 6 H</span><strong id="vdPrecip-'+k+'">—</strong></div></div>',
   '<div class="vd-status" aria-live="polite"><span class="vd-status-dot" id="vdDot-'+k+'"></span><span id="vdState-'+k+'">Actualisation…</span></div>',
   '</article>'
  ].join('');
@@ -147,14 +146,50 @@ function hourIndex(doc){
  const pos=doc.hourly.time.findIndex(t=>t.slice(0,13)===iso);
  return pos>=0?pos:0;
 }
+// Les cumuls journaliers Open-Meteo sont en cm, indépendants du manteau au sol.
+function daySnow(doc,offset){
+ const day=doc.daily?.time?.[offset],h=doc.hourly;
+ const total=n(doc.daily?.snowfall_sum?.[offset]),code=n(doc.daily?.weather_code?.[offset]);
+ if(!day)return {total:null,code:null,window:'Prévision indisponible'};
+ // Les valeurs horaires de précipitations concernent l’heure précédente.
+ // Inclure 00 h du lendemain, exclure 00 h du jour.
+ const next=new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+ const periods=[];
+ for(let i=0;i<h.time.length;i++){
+  const t=h.time[i],hh=Number(t.slice(11,13));
+  if(!((t.startsWith(day)&&hh>0)||(t.startsWith(next)&&hh===0)))continue;
+  const amount=n(h.snowfall?.[i]);if(amount===null||amount<0.1)continue;
+  const end=hh===0?24:hh;
+  if(periods.length&&periods[periods.length-1][1]===end-1)periods[periods.length-1][1]=end;
+  else periods.push([end-1,end]);
+ }
+ const hour=x=>String(x).padStart(2,'0')+' h';
+ const window=periods.length?periods.map(([a,b])=>hour(a)+'–'+hour(b)).join(' · '):total===null?'Horaires indisponibles':total>0?'Flocons possibles':'Pas de neige prévue';
+ return {total:total===null||total<0?null:total,code,window};
+}
+// Dernier bulletin tiers vérifié, daté et limité dans le temps. Ne jamais le présenter comme mesure temps réel.
+const recentBulletin={altitude:1400,depth:25,updated_at:'2026-12-07T00:00:00+01:00',source:'Météo des Neiges · 07/12'};
+const recentObservation={altitude:1333,depth:5,updated_at:'2026-12-08T08:10:00+01:00',source:'Météo-France · 08/12 à 1 333 m'};
+function freshReading(entry,maxHours=72){
+ const when=Date.parse(entry?.updated_at),depth=n(entry?.depth);
+ return Number.isFinite(when)&&when<=Date.now()&&Date.now()-when<=maxHours*3600000&&depth!==null&&depth>=0&&depth<=1000;
+}
+function applyReading(s,r){
+ if(!r)return;
+ if(s.id==='station'&&freshReading(recentBulletin)){
+  r.snow=recentBulletin.depth;r.snowSource='Bulletin MDN · 07/12';r.reported=true;
+ }else if(s.id==='station'&&freshReading(recentObservation)){
+  r.snow=recentObservation.depth;r.snowSource='Relevé MF · 1 333 m · 08/12';r.reported=true;
+ }
+}
 function extract(doc){
  const i=hourIndex(doc),h=doc.hourly,c=doc.current||{};
  const v=key=>n(c[key])??n(h[key]?.[i]);
- const snow=n(h.snow_depth?.[i]),rain=h.precipitation?.slice(i,i+6)||[];
+ const snow=n(h.snow_depth?.[i]),rain=h.precipitation?.slice(i+1,i+7)||[];
  return{
   temperature:v('temperature_2m'),feels:v('apparent_temperature'),
   wind:v('wind_speed_10m'),gust:v('wind_gusts_10m'),direction:v('wind_direction_10m'),
-  weather:v('weather_code'),tomorrow:n(doc.daily?.weather_code?.[1]),snow:snow===null?null:Math.max(0,Math.round(snow*1000)/10),
+  weather:v('weather_code'),days:[daySnow(doc,0),daySnow(doc,1)],snow:snow===null?null:Math.max(0,Math.round(snow*1000)/10),snowSource:'Modèle Open-Meteo',
   precip6:rain.length===6&&rain.every(x=>n(x)!==null)?rain.reduce((a,b)=>a+Number(b),0):null,
   fusion:false
  };
@@ -164,14 +199,20 @@ function render(s,r){
  put('vdTemp-'+k,yes?unit(r.temperature,'°C'):'—');
  put('vdFeels-'+k,yes?unit(r.feels,'°C'):'—');
  put('vdSnow-'+k,yes?unit(r.snow,'cm'):'—');
+ put('vdSnowSource-'+k,yes?r.snowSource:'Donnée indisponible');
  put('vdWind-'+k,yes?unit(r.wind,'km/h'):'—');
  put('vdGust-'+k,yes?unit(r.gust,'km/h'):'—');
  put('vdDir-'+k,yes?windName(r.direction):'—');
  put('vdPrecip-'+k,yes?unit(r.precip6,'mm',1):'—');
  put('vdWeather-'+k,yes?weatherLabel(r.weather):'—');
- put('vdTomorrow-'+k,yes?weatherLabel(r.tomorrow):'—');
  $('vdNowIcon-'+k).innerHTML=weatherSvg(yes?r.weather:null);
- $('vdTomorrowIcon-'+k).innerHTML=weatherSvg(yes?r.tomorrow:null);
+ ['Today','Tomorrow'].forEach((day,i)=>{
+  const d=r?.days?.[i];const snowy=d?.total>0;
+  put('vd'+day+'-'+k,d?weatherLabel(snowy?73:d.code):'—');
+  $('vd'+day+'Icon-'+k).innerHTML=weatherSvg(d?(snowy?73:d.code):null);
+  put('vd'+day+'Snow-'+k,d?.total!=null?unit(d.total,'cm',d.total>0&&d.total<1?1:0):'—');
+  put('vd'+day+'Window-'+k,d?.window||'—');
+ });
  put('vdState-'+k,yes?'Prévisions · '+clock()+(r.fusion?' · SnowFusion':''):'Données indisponibles');
  $('vdDot-'+k).className='vd-status-dot '+(yes?'ok':'fail');
  const dir=yes?n(r.direction):null;
@@ -202,14 +243,14 @@ async function loadWeather(){
  lastWeatherAt=Date.now();records=new Map();
  settled.forEach((item,i)=>{
   if(item.status==='fulfilled'){
-   const r=extract(item.value);records.set(SECTORS[i].id,r);render(SECTORS[i],r);
+   const r=extract(item.value);applyReading(SECTORS[i],r);records.set(SECTORS[i].id,r);render(SECTORS[i],r);
   }else{
    render(SECTORS[i],null);
    if(item.reason?.name!=='AbortError')console.warn('Météo Valmorel indisponible',item.reason);
   }
  });
  const count=settled.filter(item=>item.status==='fulfilled').length;
- put('vdSource','* Neige estimée · Open-Meteo · '+count+'/3 secteurs · Vent à 10 m');
+ put('vdSource','Neige : bulletin daté ou modèle · Cumuls prévus Open-Meteo · Vent à 10 m · '+count+'/3 secteurs');
  void enrichSnow(settled,rev);
 }
 async function enrichSnow(settled,rev){
@@ -223,9 +264,16 @@ async function enrichSnow(settled,rev){
   if(!active||rev!==revision)return;
   copies.forEach((doc,i)=>{
    const s=SECTORS[pairs[i].i],depth=n(doc._snowFusionHourly?.[hourIndex(doc)]?.depth),r=records.get(s.id);
-   if(r&&depth!==null){r.snow=Math.max(0,Math.round(depth*10)/10);r.fusion=true;render(s,r);}
+   if(r&&!r.reported&&depth!==null&&depth>=0){
+    // Un zéro SnowFusion ne doit pas écraser un manteau positif fourni par le modèle.
+    if(depth===0&&r.snow>0)return;
+    if(r.snow!==null&&Math.abs(depth-r.snow)>Math.max(10,Math.min(depth,r.snow)*0.5)){
+     r.snowSource='Modèles divergents · estimé';render(s,r);return;
+    }
+    r.snow=Math.round(depth*10)/10;r.snowSource='Estimation SnowFusion';r.fusion=true;render(s,r);
+   }
   });
-  put('vdSource','* Neige estimée (SnowFusion / Open-Meteo) · Vent à 10 m');
+  put('vdSource','Neige au sol : source par secteur · Cumuls prévus Open-Meteo · Vent à 10 m');
  }catch(err){console.warn('Neige SnowFusion indisponible',err);}
 }
 function normalize(s){
@@ -233,7 +281,7 @@ function normalize(s){
 }
 function clearLifts(message){
  LIFTS.forEach((lift,i)=>{put('vdLiftValue-'+i,'—');$('vdLift-'+i).classList.remove('available');});
- put('vdLiftsStatus',message==='Flux officiel non connecté'?'':message);
+ put('vdLiftsStatus',message);
 }
 function setLifts(data){
  const updated=Date.parse(data?.updated_at||'');
@@ -268,7 +316,7 @@ async function loadLifts(){
 // Format : {updated_at, conditions:[{sector:'station'|'planchamp'|'mottet', quality:'damee'|'poudreuse'|...}]}
 // Les valeurs absentes, expirées ou non reconnues restent « À confirmer ».
 function resetPisteConditions(){
- for(const sector of SECTORS)put('vdPiste-'+sector.id,'À confirmer');
+ for(const sector of SECTORS)put('vdPiste-'+sector.id,'État non renseigné');
 }
 async function loadPisteConditions(){
  const endpoint=window.VALMOREL_PISTE_CONDITIONS_ENDPOINT;
@@ -288,7 +336,7 @@ async function loadPisteConditions(){
   for(const entry of body.conditions){
    const sector=SECTORS.find(s=>s.id===entry?.sector);
    const key=normalize(entry?.quality);
-   if(sector&&Object.hasOwn(PISTE_QUALITIES,key))put('vdPiste-'+sector.id,PISTE_QUALITIES[key]);
+   if(sector&&Object.hasOwn(PISTE_QUALITIES,key))put('vdPiste-'+sector.id,'État : '+PISTE_QUALITIES[key]);
   }
  }catch(err){
   if(active)resetPisteConditions();
